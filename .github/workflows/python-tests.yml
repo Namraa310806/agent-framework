@@ -56,10 +56,26 @@ jobs:
           cache-dependency-path: python/packages/devui/frontend/package-lock.json
       - name: Install frontend dependencies
         run: npm ci
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version-file: "python/pyproject.toml"
+          enable-cache: true
+          cache-suffix: ${{ runner.os }}-devui-frontend
+          cache-dependency-glob: "python/uv.lock"
+      - name: Sync DevUI Python environment
+        working-directory: python
+        run: uv sync --package agent-framework-devui --frozen
+        env:
+          UV_PYTHON: "3.13"
       - name: Test file links
         run: npm run test:file-urls
       - name: Test tracing
         run: npm run test:tracing
+      - name: Test auth token
+        run: npm run test:auth-token
+        env:
+          DEVUI_TEST_PYTHON: ${{ github.workspace }}/python/.venv/bin/python
       - name: Lint frontend
         run: npm run lint
       - name: Build frontend

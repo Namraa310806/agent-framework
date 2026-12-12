@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 from agent_framework import AgentResponseUpdate, Content
 from conftest import MockAgent  # pyrefly: ignore[missing-import] # pyright: ignore[reportMissingImports]
@@ -1075,40 +1076,30 @@ def test_meta_endpoint_requires_auth(monkeypatch):
         assert ok.status_code == 200
 
 
-def test_non_ascii_presented_token_returns_401():
-    """Non-ASCII presented token with ASCII configured token returns 401, not 500."""
-    server = DevServer(auth_token="secret")
-    app = server.get_app()
+@pytest.mark.parametrize(
+    ("configured", "presented", "expected_status"),
+    [
+        ("secret", b"secret", 200),
+        ("secret", b"wrong", 401),
+        ("secret", b"s\xe9cret", 401),
+        ("s\xe9cret", b"s\xe9cret", 200),
+        ("secret\xe0", b"secret\xe0", 200),
+        ("s\xe9cret", "s\xe9cret".encode(), 401),
+        ("secret€", b"secret", 401),
+        ("secret\xa0", b"secret\xa0", 200),
+        ("secret", b"secret \t", 200),
+    ],
+)
+async def test_bearer_token_wire_bytes(configured: str, presented: bytes, expected_status: int):
+    """Tokens are compared as the Latin-1 bytes received on the wire."""
+    # httpx.ASGITransport keeps header bytes as given. TestClient re-encodes them as UTF-8.
+    app = DevServer(auth_token=configured).get_app()
+    transport = httpx.ASGITransport(app=app)
 
-    with TestClient(app, base_url="http://127.0.0.1") as client:
-        response = client.get("/v1/entities", headers={"Authorization": b"Bearer s\xe9cret"})
-        assert response.status_code == 401
-        assert response.json()["error"]["code"] == "invalid_token"
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
+        response = await client.get("/v1/entities", headers={b"Authorization": b"Bearer " + presented})
 
-
-def test_non_latin1_configured_token_does_not_crash():
-    """A configured token that cannot be represented in Latin-1 returns 401."""
-    server = DevServer(auth_token="secret\u20ac")  # € is outside Latin-1
-    app = server.get_app()
-
-    with TestClient(app, base_url="http://127.0.0.1") as client:
-        response = client.get("/v1/entities", headers={"Authorization": b"Bearer secret"})
-        assert response.status_code == 401
-        assert response.json()["error"]["code"] == "invalid_token"
-
-
-def test_ascii_tokens_still_work():
-    """ASCII tokens continue to work correctly after the non-ASCII fix."""
-    server = DevServer(auth_token="secret")
-    app = server.get_app()
-
-    with TestClient(app, base_url="http://127.0.0.1") as client:
-        response = client.get("/v1/entities", headers={"Authorization": "Bearer secret"})
-        assert response.status_code == 200
-
-        response = client.get("/v1/entities", headers={"Authorization": "Bearer wrong"})
-        assert response.status_code == 401
-        assert response.json()["error"]["code"] == "invalid_token"
+    assert response.status_code == expected_status
 
 
 def test_loopback_bind_rejects_non_allowlisted_host_header(monkeypatch):

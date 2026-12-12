@@ -166,6 +166,18 @@ class DevServer:
             return host.rsplit(":", 1)[0]
         return host
 
+    @staticmethod
+    def _token_matches(presented: str, expected: str) -> bool:
+        """Compare Bearer tokens in constant time, as Latin-1 bytes.
+
+        Latin-1 is how Fetch writes header values and how Starlette reads them. A token with a
+        code point above U+00FF cannot be sent this way, so it never matches.
+        """
+        try:
+            return secrets.compare_digest(presented.encode("latin-1"), expected.encode("latin-1"))
+        except UnicodeEncodeError:
+            return False
+
     @classmethod
     def _resolve_auth_token(cls, host: str, auth_enabled: bool, auth_token: str | None) -> str | None:
         """Resolve the active Bearer token. Returns None when auth is disabled."""
@@ -475,26 +487,8 @@ class DevServer:
                         },
                     )
 
-                token = auth_header.replace("Bearer ", "", 1).strip()
-                # Starlette decodes header bytes as Latin-1. Encode the presented token
-                # back to bytes so compare_digest() can compare the original header byte
-                # values without the non-ASCII string restriction.
-                try:
-                    token_bytes = token.encode("latin-1")
-                    expected_token_bytes = expected_token.encode("latin-1")
-                except UnicodeEncodeError:
-                    return JSONResponse(
-                        status_code=401,
-                        content={
-                            "error": {
-                                "message": "Invalid authentication token",
-                                "type": "authentication_error",
-                                "code": "invalid_token",
-                            }
-                        },
-                    )
-
-                if not secrets.compare_digest(token_bytes, expected_token_bytes):
+                token = auth_header.replace("Bearer ", "", 1).strip(" \t")
+                if not self._token_matches(token, expected_token):
                     return JSONResponse(
                         status_code=401,
                         content={
